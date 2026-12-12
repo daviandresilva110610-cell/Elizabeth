@@ -3,7 +3,7 @@
    Firebase (Firestore + Authentication), horários únicos e painel.
    ===================================================== */
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/12.7.0/firebase-app.js';
-import { initializeFirestore, collection, addDoc, doc, updateDoc, deleteDoc, onSnapshot, writeBatch }
+import { initializeFirestore, collection, addDoc, doc, updateDoc, deleteDoc, onSnapshot, serverTimestamp, writeBatch }
   from 'https://www.gstatic.com/firebasejs/12.7.0/firebase-firestore.js';
 import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged }
   from 'https://www.gstatic.com/firebasejs/12.7.0/firebase-auth.js';
@@ -42,7 +42,7 @@ const el = (tag, cls, txt) => {
   return e;
 };
 // Valor da opção marcada (radio) de um grupo
-const marcado = n => ($(`#form-agenda input[name="${n}"]:checked`) || {}).value || '';
+const marcado = (n, f = '#form-agenda') => ($(`${f} input[name="${n}"]:checked`) || {}).value || '';
 // Opção clicável (serviço ou horário)
 function opcao(name, value, titulo, detalhe, on, off, tipo) {
   const l = el('label', 'op'), i = document.createElement('input'), s = el('span');
@@ -55,7 +55,7 @@ function opcao(name, value, titulo, detalhe, on, off, tipo) {
 
 /* ---------- Estado ---------- */
 const CACHE = 'eliz_servicos_cache';
-let servicos = [], ags = [], horariosDocs = [], ocupados = new Set(), usuario = null, authPronto = false, cancelaAgs = null;
+let servicos = [], ags = [], horariosDocs = [], fixos = [], ocupados = new Set(), usuario = null, authPronto = false, cancelaAgs = null, cancelaFixos = null, estendeu = false;
 let msgServ = 'Carregando serviços…';
 let emAdmin = location.hash === '#painel';   // lembra o painel ao recarregar a página
 // Mostra os últimos serviços salvos no aparelho enquanto a internet responde
@@ -154,11 +154,19 @@ function avisar(titulo, corpo) {
     .then(r => r.showNotification(titulo, opcoes))
     .catch(() => { try { new Notification(titulo, opcoes); } catch (e) {} });
 }
-function bip() {
+function bip() {   // melodia curta de sinos, cerca de 3,5 s
   try {
-    const c = new (window.AudioContext || window.webkitAudioContext)(), o = c.createOscillator(), g = c.createGain();
-    o.connect(g); g.connect(c.destination); o.frequency.value = 880; g.gain.value = .15;
-    o.start(); o.stop(c.currentTime + .25);
+    const c = new (window.AudioContext || window.webkitAudioContext)();
+    const notas = [523.25, 659.25, 783.99, 1046.5, 783.99, 659.25, 880, 1046.5, 1318.5];   // dó, mi, sol, dó agudo…
+    notas.forEach((f, i) => {
+      const t = c.currentTime + i * .28, o = c.createOscillator(), g = c.createGain();
+      o.type = 'triangle'; o.frequency.value = f;
+      g.gain.setValueAtTime(.0001, t);
+      g.gain.exponentialRampToValueAtTime(.18, t + .03);
+      g.gain.exponentialRampToValueAtTime(.0001, t + (i === notas.length - 1 ? 1.2 : .6));   // cada nota some devagar
+      o.connect(g); g.connect(c.destination); o.start(t); o.stop(t + 1.3);
+    });
+    setTimeout(() => c.close(), 4500);
   } catch (e) {}
 }
 const tituloBase = document.title;
@@ -283,7 +291,7 @@ $('#f-data').addEventListener('change', renderHoras);
 $('#link-whats').href = 'https://wa.me/' + WHATS_ESTUDIO;
 
 // Máscara (00) 00000-0000
-$('#f-whats').addEventListener('input', e => {
+for (const idm of ['#f-whats', '#x-whats']) $(idm).addEventListener('input', e => {
   const d = e.target.value.replace(/\D/g, '').slice(0, 11);
   e.target.value = d.length > 6 ? `(${d.slice(0,2)}) ${d.slice(2,7)}-${d.slice(7)}`
                  : d.length > 2 ? `(${d.slice(0,2)}) ${d.slice(2)}` : d;
@@ -336,7 +344,7 @@ function renderAdmin() {
   if (!ags.length) lista.append(el('li', 'vazio', 'Nenhuma solicitação por enquanto.'));
   [...ags].sort((a, b) => (a.data + a.hora).localeCompare(b.data + b.hora)).forEach(a => {
     const li = el('li'), info = el('div'), acoes = el('div', 'acoes');
-    info.append(el('h3', '', a.nome), el('p', '', `${a.servicoNome} · ${dataBR(a.data)} às ${a.hora}`), el('p', '', a.whats));
+    info.append(el('h3', '', a.nome), el('p', '', `${a.servicoNome} · ${dataBR(a.data)} às ${a.hora}${a.fixo ? ' · cliente fixa' : ''}`), el('p', '', a.whats || ''));
 
     const conf = el('button', 'btn small', 'Confirmar');
     conf.disabled = a.status !== 'pendente';
@@ -356,10 +364,35 @@ function renderAdmin() {
       b.commit().then(carregarPublico).catch(falha);
     };
 
-    acoes.append(...(a.status === 'cancelado' ? [canc] : [conf, wpp, canc]));
+    acoes.append(...(a.status === 'cancelado' ? [canc] : a.whats ? [conf, wpp, canc] : [conf, canc]));
     li.append(info, el('span', 'tag ' + a.status, a.status === 'confirmado' ? 'Confirmado' : a.status === 'cancelado' ? 'Cancelado pelo cliente' : 'Pendente'), acoes);
     lista.append(li);
   });
+
+  // Clientes fixas
+  const lf = $('#lista-fixos');
+  lf.replaceChildren();
+  if (!fixos.length) lf.append(el('li', 'vazio', 'Nenhuma cliente fixa cadastrada.'));
+  [...fixos].sort((a, b) => a.nome.localeCompare(b.nome)).forEach(f => {
+    const li = el('li'), info = el('div'), rem = el('button', 'btn small ghost', 'Remover');
+    info.append(el('h3', '', f.nome),
+      el('p', '', `${f.servicoNome} · ${rotulo(f)} às ${f.hora}${f.ate ? ' · reservada até ' + dataBR(f.ate) : ''}`));
+    rem.onclick = () => {
+      if (!confirm(`Remover ${f.nome} das clientes fixas? Os próximos horários dela serão liberados.`)) return;
+      const hoje = $('#f-data').min, b = writeBatch(db);
+      ags.filter(a => a.fixo === f.id && a.data >= hoje).forEach(a => {   // libera só os horários futuros
+        b.delete(doc(db, 'agendamentos', a.id));
+        if (a.slot) b.delete(doc(db, 'horarios', a.slot));
+      });
+      b.delete(doc(db, 'fixos', f.id));
+      b.commit().then(carregarPublico).catch(falha);
+    };
+    li.append(info, rem);
+    lf.append(li);
+  });
+  const xs = $('#x-servico'), xa = marcado('xservico', '#form-fixo');
+  xs.replaceChildren();
+  servicos.forEach(s => xs.append(opcao('xservico', s.id, s.nome, `${s.dur} · ${brl(s.preco)}`, s.id === xa)));
 
   // Dias e horários bloqueados (indisponíveis para as clientes)
   const grupos = {}, hoje = $('#f-data').min, lb = $('#lista-bloq');
@@ -405,6 +438,75 @@ $('#form-serv').addEventListener('submit', e => {
   if (!v('nome') || !v('dur') || !(preco >= 0)) return;
   addDoc(collection(db, 'servicos'), {nome:v('nome'), desc:v('desc'), dur:v('dur'), preco, ordem:Date.now()})
     .then(() => { f.reset(); carregarPublico(); }).catch(falha);
+});
+
+/* ---------- Clientes fixas ----------
+   A Elizabeth cadastra a cliente com a primeira data, o horário e a repetição (toda semana,
+   a cada 15 dias ou todo mês). O site reserva os próximos 6 meses: cada data vira um
+   agendamento confirmado + horário ocupado. Ao entrar no painel, completa sozinho os meses
+   seguintes. Remover a cliente libera os horários futuros dela. */
+const DIAS = ['todo domingo', 'toda segunda-feira', 'toda terça-feira', 'toda quarta-feira', 'toda quinta-feira', 'toda sexta-feira', 'todo sábado'];
+const rotulo = f => {
+  const d = new Date(f.inicio + 'T12:00:00Z');
+  return f.freq === 'mensal' ? `todo mês, no dia ${d.getUTCDate()}`
+       : (f.freq === 'quinzenal' ? 'a cada 15 dias, ' : '') + DIAS[d.getUTCDay()];
+};
+function ocorrencias(f, de, ate) {   // datas AAAA-MM-DD entre "de" e "ate", contando a partir da primeira data
+  const out = [], base = new Date(f.inicio + 'T12:00:00Z'), fim = new Date(ate + 'T12:00:00Z');
+  for (let i = 0; i < 400; i++) {
+    const d = new Date(base);
+    if (f.freq === 'mensal') {
+      d.setUTCDate(1); d.setUTCMonth(base.getUTCMonth() + i);
+      const ultimo = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+      d.setUTCDate(Math.min(base.getUTCDate(), ultimo));      // dia 31 vira o último dia do mês curto
+    } else d.setUTCDate(base.getUTCDate() + i * (f.freq === 'quinzenal' ? 14 : 7));
+    if (d > fim) break;
+    const x = d.toISOString().slice(0, 10);
+    if (x >= de) out.push(x);
+  }
+  return out;
+}
+async function gerarFixo(f, forcar) {
+  const hoje = $('#f-data').min;
+  const mais = n => { const d = new Date(hoje + 'T12:00:00Z'); d.setUTCMonth(d.getUTCMonth() + n); return d.toISOString().slice(0, 10); };
+  const alvo = mais(6);
+  if (!forcar && f.ate && f.ate > mais(5)) return 0;           // ainda há mais de 5 meses reservados
+  let de = hoje;
+  if (f.ate) { const d = new Date(f.ate + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + 1); de = d.toISOString().slice(0, 10) > hoje ? d.toISOString().slice(0, 10) : hoje; }
+  let mantidos = 0;
+  const novas = ocorrencias(f, de, alvo).filter(d => !ocupados.has(`${d}_${f.hora}`) || (mantidos++, false));   // data já ocupada é pulada
+  for (let i = 0; i < novas.length; i += 200) {
+    const b = writeBatch(db);
+    novas.slice(i, i + 200).forEach(d => {
+      const slot = `${d}_${f.hora}`, ag = `${f.id}_${d}`;      // código fixo: repetir a geração não duplica
+      b.set(doc(db, 'agendamentos', ag), {nome: f.nome, whats: f.whats || '', servicoId: f.servicoId, servicoNome: f.servicoNome,
+        data: d, hora: f.hora, slot, status: 'confirmado', fixo: f.id, criado: serverTimestamp()});
+      b.set(doc(db, 'horarios', slot), {data: d, hora: f.hora, ag});
+    });
+    await b.commit();
+  }
+  await updateDoc(doc(db, 'fixos', f.id), {ate: alvo});
+  return mantidos;
+}
+HORAS.forEach(h => $('#x-hora').append(opcao('xhora', h, h, '', false)));
+$('#form-fixo').addEventListener('submit', async e => {
+  e.preventDefault();
+  const f = e.target, v = n => f.elements[n].value.trim(), erro = $('#x-erro');
+  const serv = servicos.find(s => s.id === marcado('xservico', '#form-fixo')), hora = marcado('xhora', '#form-fixo');
+  if (v('nome').length < 2 || !serv || !hora || !v('data') || v('data') < $('#f-data').min) {
+    erro.textContent = 'Preencha o nome, o serviço, a primeira data (a partir de hoje) e o horário.';
+    return;
+  }
+  erro.textContent = '';
+  try {
+    const dados = {nome: v('nome'), whats: v('whats'), servicoId: serv.id, servicoNome: serv.nome,
+                   hora, inicio: v('data'), freq: v('freq'), criado: serverTimestamp()};
+    const ref = await addDoc(collection(db, 'fixos'), dados);
+    const pulados = await gerarFixo({id: ref.id, ...dados}, true);
+    f.reset();
+    erro.textContent = pulados ? `${pulados} data(s) já estavam ocupadas e foram puladas.` : '';
+    carregarPublico();
+  } catch (err) { falha(err); }
 });
 
 /* ---------- Bloquear dias e horários ----------
@@ -458,10 +560,11 @@ $('#abrir-admin').onclick = () => mostrar(true);
 $('#voltar').onclick = () => mostrar(false);
 $('#sair').onclick = () => { signOut(auth); mostrar(false); };
 addEventListener('hashchange', () => { const q = location.hash === '#painel'; if (q !== emAdmin) mostrar(q); });
+$('#ver-senha').onchange = e => { $('#senha').type = e.target.checked ? 'text' : 'password'; };
 $('#form-login').addEventListener('submit', e => {
   e.preventDefault();
   signInWithEmailAndPassword(auth, $('#email').value.trim(), $('#senha').value)
-    .then(() => { $('#senha').value = ''; $('#login-erro').textContent = ''; })
+    .then(() => { $('#senha').value = ''; $('#ver-senha').checked = false; $('#senha').type = 'password'; $('#login-erro').textContent = ''; })
     .catch(() => { $('#login-erro').textContent = 'E-mail ou senha incorretos.'; });
 });
 
@@ -469,6 +572,8 @@ $('#form-login').addEventListener('submit', e => {
 onAuthStateChanged(auth, u => {
   usuario = u; authPronto = true;
   if (cancelaAgs) { cancelaAgs(); cancelaAgs = null; }
+  if (cancelaFixos) { cancelaFixos(); cancelaFixos = null; }
+  estendeu = false;
   agsVistos = null;   // a primeira carga não conta como "pedido novo"
   if (u) {
     cancelaAgs = onSnapshot(collection(db, 'agendamentos'), snap => {
@@ -478,7 +583,12 @@ onAuthStateChanged(auth, u => {
       if (novos.length) novoPedido(novos);
       renderAdmin();
     }, falha);
-  } else ags = [];
+    cancelaFixos = onSnapshot(collection(db, 'fixos'), snap => {
+      fixos = snap.docs.map(d => ({id: d.id, ...d.data()}));
+      renderAdmin();
+      if (!estendeu) { estendeu = true; fixos.forEach(f => gerarFixo(f).then(carregarPublico).catch(() => {})); }   // completa os meses seguintes
+    }, falha);
+  } else { ags = []; fixos = []; }
   mostrar(emAdmin);
 });
 
