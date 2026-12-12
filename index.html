@@ -108,6 +108,7 @@
       <h2>Acesso da equipe</h2>
       <label>E-mail <input id="email" type="email" autocomplete="username"></label>
       <label>Senha <input id="senha" type="password" autocomplete="current-password"></label>
+      <label class="check"><input id="ver-senha" type="checkbox"> Mostrar senha</label>
       <p id="login-erro" class="erro" role="alert"></p>
       <button class="btn" type="submit">Entrar</button>
     </form>
@@ -118,6 +119,28 @@
       <button id="ativar-avisos" class="btn small ghost" type="button">Ativar avisos de novos pedidos</button>
       <h2>Agendamentos</h2>
       <ul id="lista-ag" class="linhas"></ul>
+
+      <h2>Clientes fixas</h2>
+      <ul id="lista-fixos" class="linhas"></ul>
+
+      <form id="form-fixo" class="form">
+        <h3>Nova cliente fixa</h3>
+        <p class="dica">Os horários ficam reservados e indisponíveis para as outras clientes. Para dois dias na semana (por exemplo, terça e quinta), cadastre a cliente duas vezes.</p>
+        <label>Nome <input name="nome" required></label>
+        <label>WhatsApp (opcional) <input id="x-whats" name="whats" inputmode="numeric" placeholder="(00) 00000-0000"></label>
+        <fieldset><legend>Serviço</legend><div id="x-servico" class="opcoes"></div></fieldset>
+        <label>Primeira data <input type="date" name="data" required></label>
+        <fieldset><legend>Horário</legend><div id="x-hora" class="chips"></div></fieldset>
+        <label>Repetição
+          <select name="freq">
+            <option value="semanal">Toda semana</option>
+            <option value="quinzenal">A cada 15 dias</option>
+            <option value="mensal">Todo mês (mesmo dia)</option>
+          </select>
+        </label>
+        <p id="x-erro" class="erro" role="alert"></p>
+        <button class="btn" type="submit">Adicionar cliente fixa</button>
+      </form>
 
       <h2>Serviços</h2>
       <ul id="lista-serv-adm" class="linhas"></ul>
